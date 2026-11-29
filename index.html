@@ -1780,9 +1780,18 @@
             const container = $('sampler-pads');
             if (!container) return;
 
+           const shuffle = (arr) => {
+                const copy = arr.slice();
+                for (let i = copy.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [copy[i], copy[j]] = [copy[j], copy[i]];
+                }
+                return copy;
+            };
+
             const pool = soundsState.filter(s => s.approved !== false);
-            const real = pool.filter(s => s.audioUrl);
-            const synth = pool.filter(s => !s.audioUrl);
+            const real = shuffle(pool.filter(s => s.audioUrl));
+            const synth = shuffle(pool.filter(s => !s.audioUrl));
             padSounds = [...real, ...synth].slice(0, 12);
 
             if (padSounds.length === 0) {
