@@ -1851,7 +1851,7 @@
             stopBeat();
         }
 
-        // ==========================================
+       // ==========================================
         // MUESTRA EN VIVO: MOTOR DE BEATS PROCEDURALES
         // ==========================================
         let noiseBuf = null;
@@ -2133,8 +2133,8 @@
             showToast('Variación programada para el siguiente compás.', 'shuffle');
         }
 
-        // seed opcional: entero de 32 bits para repetir una composición.
-        async function playDemoBeat(n, seed) {
+        // Nueva semilla aleatoria en cada inicio; ignora semillas externas.
+        async function playDemoBeat(n) {
             const cfg = BEATS[n];
             if (!cfg) return;
             if (beatPlaying === n) { stopBeat(); return; }
@@ -2149,7 +2149,13 @@
                 if (request === beatRequest) console.error('No se pudo iniciar el audio:', err);
                 return;
             }
-            beatInitialSeed = (seed ?? Math.floor(Math.random() * 4294967296)) >>> 0;
+            const previousSeed = beatInitialSeed;
+            do {
+                beatInitialSeed = globalThis.crypto?.getRandomValues
+                    ? globalThis.crypto.getRandomValues(new Uint32Array(1))[0]
+                    : Math.floor(Math.random() * 4294967296) >>> 0;
+            } while (beatInitialSeed === previousSeed);
+            console.info('[Motor beats] Nueva semilla:', beatInitialSeed);
             beatRandomState = beatInitialSeed;
             noiseBuf = null;
             beatSeed = buildProceduralSeed(n);
@@ -2238,7 +2244,8 @@
                     : `<i data-lucide="play" class="w-4 h-4 pointer-events-none"></i> Reproducir Beat ${n}`;
             });
             icons();
-        }{
+        }
+        {
             [1, 2, 3].forEach(n => {
                 const btn = $('btn-beat-' + n);
                 if (!btn) return;
