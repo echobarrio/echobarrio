@@ -1852,27 +1852,42 @@
         }
 
         // ==========================================
-        // MUESTRA EN VIVO: BEATS DE DEMOSTRACIÓN (sintetizados)
+        // MUESTRA EN VIVO: MOTOR DE BEATS PROCEDURALES
         // ==========================================
         let noiseBuf = null;
         let beatTimer = null;
         let beatPlaying = null;
         let beatStep = 0;
+        let beatBar = 0;
         let beatNextTime = 0;
         let beatBus = null;
+        let beatSeed = null;
+        let beatGraph = null;
+        let beatRequest = 0;
+        let pendingMutation = false;
+        let beatRandomState = 1;
+        let beatInitialSeed = null;
+        function randomBeat() {
+            beatRandomState = (beatRandomState + 0x6D2B79F5) >>> 0;
+            let x = beatRandomState;
+            x = Math.imul(x ^ (x >>> 15), x | 1);
+            x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+            return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+        }
 
         function getNoise(ctx) {
-            if (!noiseBuf) {
+            if (!noiseBuf || noiseBuf.sampleRate !== ctx.sampleRate) {
                 const len = ctx.sampleRate;
                 noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
                 const d = noiseBuf.getChannelData(0);
-                for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+                for (let i = 0; i < len; i++) d[i] = randomBeat() * 2 - 1;
             }
             return noiseBuf;
         }
 
         function tone(t, freq, dur, opts) {
-            const o = Object.assign({ type: 'sine', gain: 0.2, glideTo: null }, opts || {});
+            const o = Object.assign({ type: 'sine', gain: 0.2, glideTo: null, filterFreq: null }, opts || {});
+            if (!(o.gain > 0) || !(dur > 0) || !(freq > 0)) return;
             const ctx = getCtx();
             const osc = ctx.createOscillator();
             const g = ctx.createGain();
@@ -1882,13 +1897,27 @@
             g.gain.setValueAtTime(o.gain, t);
             g.gain.exponentialRampToValueAtTime(0.001, t + dur);
             osc.connect(g);
-            g.connect(o.out || beatBus);
+
+            if (o.filterFreq) {
+                const f = ctx.createBiquadFilter();
+                f.type = 'lowpass';
+                f.frequency.setValueAtTime(o.filterFreq, t);
+                f.frequency.exponentialRampToValueAtTime(Math.max(120, o.filterFreq * 0.35), t + dur);
+                g.connect(f);
+                f.connect(o.out || beatBus);
+                osc.addEventListener("ended", () => f.disconnect(), { once: true });
+            } else {
+                g.connect(o.out || beatBus);
+            }
+
+            osc.onended = () => { osc.disconnect(); g.disconnect(); };
             osc.start(t);
             osc.stop(t + dur + 0.02);
         }
 
         function noiseHit(t, dur, opts) {
             const o = Object.assign({ filter: 'highpass', freq: 6000, q: 1, gain: 0.1 }, opts || {});
+            if (!(o.gain > 0) || !(dur > 0)) return;
             const ctx = getCtx();
             const src = ctx.createBufferSource();
             src.buffer = getNoise(ctx);
@@ -1902,110 +1931,314 @@
             src.connect(f);
             f.connect(g);
             g.connect(beatBus);
+            src.onended = () => { src.disconnect(); f.disconnect(); g.disconnect(); };
             src.start(t);
             src.stop(t + dur + 0.02);
         }
 
-        const kick = (t, gain) => tone(t, 150, 0.3, { glideTo: 45, gain: gain || 0.9 });
-        const snare = (t) => { noiseHit(t, 0.18, { filter: 'bandpass', freq: 1800, q: 0.8, gain: 0.35 }); tone(t, 220, 0.1, { type: 'triangle', gain: 0.2 }); };
-        const hat = (t, gain) => noiseHit(t, 0.05, { filter: 'highpass', freq: 7000, gain: gain || 0.08 });
-        const tom = (t, f) => tone(t, f, 0.22, { glideTo: f * 0.6, gain: 0.5 });
+        function euclideanPattern(steps, pulses, rotation) {
+            if (!Number.isInteger(steps) || steps <= 0) return [];
+            pulses = Math.max(0, Math.min(steps, Math.trunc(pulses) || 0));
+            rotation = ((Math.trunc(rotation || 0) % steps) + steps) % steps;
+            const pat = new Array(steps).fill(0);
+            if (pulses <= 0) return pat;
+            for (let i = 0; i < steps; i++) {
+                if (((i * pulses) % steps) < pulses) {
+                    pat[(i + (rotation || 0)) % steps] = 1;
+                }
+            }
+            return pat;
+        }
+
+        const pick = (arr) => arr[Math.floor(randomBeat() * arr.length)];
+        const chance = (p) => randomBeat() < p;
+
+        const kick = (t, gain) => tone(t, 150, 0.3, { glideTo: 42, gain: gain ?? 0.9 });
+        const snare = (t, gain) => {
+            const g = gain ?? 0.35;
+            noiseHit(t, 0.18, { filter: 'bandpass', freq: 1850, q: 0.85, gain: g });
+            tone(t, 210, 0.1, { type: 'triangle', gain: g * 0.55 });
+        };
+        const hat = (t, gain) => noiseHit(t, 0.045, { filter: 'highpass', freq: 7200, gain: gain ?? 0.08 });
+        const tom = (t, f, gain) => tone(t, f, 0.22, { glideTo: f * 0.58, gain: gain ?? 0.45 });
+
+        function buildProceduralSeed(n) {
+            if (n === 1) {
+                // Cumbia Electro Procedural
+                const roots = [98.0, 110.0, 123.47]; // Sol, La, Si
+                const root = pick(roots);
+                const scale = [1, 1.189, 1.335, 1.498, 1.782, 2.0]; // Pentatónica menor
+                return {
+                    bpm: 96 + Math.floor(randomBeat() * 12),
+                    root,
+                    scale,
+                    guachePat: euclideanPattern(16, pick([9, 11, 12]), Math.floor(randomBeat() * 4)),
+                    tomPat: euclideanPattern(16, pick([3, 5]), 2),
+                    leadDensity: 0.45 + randomBeat() * 0.25
+                };
+            }
+            if (n === 2) {
+                // Ambient Dub Generativo
+                const chords = [
+                    [[220, 261.63, 329.63, 392.0], [174.61, 220, 261.63, 349.23]],
+                    [[196.0, 233.08, 293.66, 349.23], [164.81, 196.0, 246.94, 329.63]],
+                    [[246.94, 293.66, 369.99, 440.0], [196.0, 246.94, 293.66, 392.0]]
+                ];
+                return {
+                    chords: pick(chords),
+                    birdFreqBase: 1600 + randomBeat() * 700,
+                    dubPat: euclideanPattern(16, pick([3, 4, 5]), 1)
+                };
+            }
+            // Beat 3: Urban Hip-Hop Boom-Bap Procedural
+            const bassRoots = [49.0, 55.0, 61.74]; // Sol1, La1, Si1
+            const root = pick(bassRoots);
+            return {
+                bpm: 86 + Math.floor(randomBeat() * 10),
+                root,
+                kickPat: euclideanPattern(16, pick([3, 4, 5]), 0),
+                hatPat: euclideanPattern(16, pick([8, 10, 12]), 0),
+                rhodesChords: [
+                    [root * 4, root * 4.756, root * 5.993, root * 7.127],
+                    [root * 3.563, root * 4.49, root * 5.339, root * 6.727]
+                ]
+            };
+        }
 
         const BEATS = {
             1: {
-                stepDur: 60 / 100 / 4, steps: 16,
-                play(s, t) {
-                    if (s === 0 || s === 8) kick(t);
-                    if (s % 2 === 0) hat(t, s % 4 === 0 ? 0.12 : 0.06);
-                    if (s === 6 || s === 14) tom(t, 110);
-                    if (s === 3 || s === 11) tom(t, 190);
-                    if (s === 0) tone(t, 110, 0.35, { type: 'triangle', gain: 0.35 });
-                    if (s === 4) tone(t, 110, 0.3, { type: 'triangle', gain: 0.3 });
-                    if (s === 8) tone(t, 82.4, 0.35, { type: 'triangle', gain: 0.35 });
-                    if (s === 12) tone(t, 98, 0.3, { type: 'triangle', gain: 0.3 });
-                    if (s === 10) tone(t, 520, 0.12, { type: 'square', gain: 0.05 });
-                    if (s === 11) tone(t, 620, 0.16, { type: 'square', gain: 0.05 });
+                steps: 16,
+                getStepDur: (seed) => 60 / seed.bpm / 4,
+                play(s, bar, t, seed) {
+                    const isFillBar = (bar % 4 === 3);
+                    // Bombo cumbiero con síncopa aleatoria
+                    if (s === 0 || s === 8 || (s === 6 && chance(0.35)) || (s === 14 && chance(0.45))) {
+                        kick(t, s % 8 === 0 ? 0.9 : 0.65);
+                    }
+                    // Guache / hi-hat euclidiano con variaciones cada 4 compases
+                    if (seed.guachePat[s] || (isFillBar && s >= 12)) {
+                        hat(t, s % 4 === 2 ? 0.14 : 0.06);
+                    }
+                    // Llamador / toms procedurales
+                    if (seed.tomPat[s] && (!isFillBar || s < 12)) {
+                        tom(t, s % 2 === 0 ? seed.root * 1.1 : seed.root * 1.9, 0.45);
+                    }
+                    if (isFillBar && s >= 12 && chance(0.75)) {
+                        tom(t, 240 - (s - 12) * 32, 0.55);
+                    }
+                    // Bajo tumbado generativo
+                    const bassSteps = [0, 3, 4, 8, 11, 12];
+                    if (bassSteps.includes(s) && chance(0.88)) {
+                        const mult = (s === 8 || s === 11) ? 0.749 : (s === 12 ? 0.891 : 1.0);
+                        const oct = (s === 3 || s === 11) && chance(0.4) ? 2 : 1;
+                        tone(t, seed.root * mult * oct, 0.28, { type: 'triangle', gain: 0.36, filterFreq: 520 });
+                    }
+                    // Gaita / lead sintético improvisando sobre pentatónica
+                    if (s % 2 === 0 && chance(seed.leadDensity)) {
+                        const interval = pick(seed.scale);
+                        const freq = seed.root * 4 * interval;
+                        tone(t, freq, pick([0.14, 0.24, 0.32]), {
+                            type: 'square',
+                            gain: 0.055,
+                            filterFreq: 1400,
+                            glideTo: chance(0.25) ? freq * 1.03 : null
+                        });
+                    }
                 }
             },
             2: {
-                stepDur: 0.5, steps: 16, delay: true,
-                play(s, t) {
-                    if (s === 0) [220, 261.6, 329.6].forEach(f => tone(t, f, 3.8, { gain: 0.07 }));
-                    if (s === 8) [174.6, 220, 261.6].forEach(f => tone(t, f, 3.8, { gain: 0.07 }));
-                    if (s % 4 === 0) noiseHit(t, 2.0, { filter: 'bandpass', freq: 600, q: 0.7, gain: 0.05 });
-                    if (s === 0 || s === 8) kick(t, 0.5);
-                    if (s % 2 === 1 && Math.random() < 0.3) {
-                        const f = 1800 + Math.random() * 1200;
-                        tone(t, f, 0.14, { glideTo: f * 1.4, gain: 0.05 });
+                steps: 16,
+                delay: true,
+                getStepDur: () => 0.48,
+                play(s, bar, t, seed) {
+                    // Pad armónico generativo con inversión aleatoria
+                    if (s === 0 || s === 8) {
+                        const chord = seed.chords[s === 0 ? 0 : 1];
+                        chord.forEach((f, idx) => {
+                            const oct = (idx === 2 && chance(0.35)) ? 2 : 1;
+                            tone(t, f * oct, 3.6, { type: chance(0.5) ? 'sine' : 'triangle', gain: 0.065, filterFreq: 900 });
+                        });
                     }
-                    if (s === 4 || s === 12) hat(t, 0.04);
+                    // Brisa de río modulada
+                    if (s % 4 === 0 && chance(0.8)) {
+                        noiseHit(t, 2.2, { filter: 'bandpass', freq: 450 + randomBeat() * 350, q: 0.8, gain: 0.045 });
+                    }
+                    // Pulso dub profundo
+                    if (s === 0 || (s === 8 && chance(0.85)) || (s === 14 && chance(0.3))) {
+                        kick(t, 0.48);
+                    }
+                    // Percusión dub con eco
+                    if (seed.dubPat[s] && chance(0.75)) {
+                        noiseHit(t, 0.09, { filter: 'bandpass', freq: 1400 + randomBeat() * 800, q: 3.5, gain: 0.12 });
+                    }
+                    // Cantos de aves procedurales (llamado y respuesta)
+                    if (s % 2 === 1 && chance(0.36)) {
+                        const f = seed.birdFreqBase + randomBeat() * 1100;
+                        tone(t, f, 0.13, { glideTo: f * (chance(0.5) ? 1.38 : 0.72), gain: 0.05 });
+                        if (chance(0.45)) {
+                            tone(t + 0.16, f * 1.15, 0.11, { glideTo: f * 1.45, gain: 0.038 });
+                        }
+                    }
                 }
             },
             3: {
-                stepDur: 60 / 90 / 4, steps: 16,
-                play(s, t) {
-                    if (s === 0 || s === 7 || s === 10) kick(t);
-                    if (s === 4 || s === 12) snare(t);
-                    if (s % 2 === 0) hat(t, 0.07);
-                    if (s === 14) noiseHit(t, 0.2, { filter: 'highpass', freq: 6000, gain: 0.1 });
-                    if (s === 6 || s === 15) noiseHit(t, 0.08, { filter: 'bandpass', freq: 1200, q: 5, gain: 0.25 });
-                    if (s === 0) tone(t, 55, 0.3, { gain: 0.5 });
-                    if (s === 10) tone(t, 61.7, 0.25, { gain: 0.45 });
-                    if (s === 3) tone(t, 392, 0.15, { type: 'triangle', gain: 0.08 });
-                    if (s === 11) tone(t, 349.2, 0.15, { type: 'triangle', gain: 0.08 });
+                steps: 16,
+                getStepDur: (seed) => 60 / seed.bpm / 4,
+                play(s, bar, t, seed) {
+                    const isTurnaround = (bar % 4 === 3);
+                    // Bombo boom-bap con ghost kicks
+                    if (s === 0 || (seed.kickPat[s] && s !== 4 && s !== 12 && chance(0.8)) || (s === 10 && chance(0.75))) {
+                        kick(t, s === 0 ? 0.92 : 0.72);
+                    }
+                    // Caja en 2 y 4 + ghost notes suaves
+                    if (s === 4 || s === 12) {
+                        snare(t, 0.38);
+                    } else if ((s === 7 || s === 9 || s === 15) && chance(0.32)) {
+                        snare(t, 0.11);
+                    }
+                    // Hi-hat con acentos variables
+                    if (seed.hatPat[s] || chance(0.25)) {
+                        hat(t, s % 4 === 2 ? 0.1 : 0.055);
+                    }
+                    // Acordes lo-fi / Rhodes generativos
+                    if (s === 0 || (s === 6 && chance(0.5)) || (s === 10 && chance(0.45))) {
+                        const chord = seed.rhodesChords[bar % 2];
+                        chord.forEach(f => {
+                            tone(t, f, 0.45, { type: 'triangle', gain: 0.055, filterFreq: 1100 });
+                        });
+                    }
+                    // Línea de subgrave dinámica
+                    if (s === 0 || (s === 7 && chance(0.6)) || (s === 10 && chance(0.8)) || (isTurnaround && s === 14)) {
+                        const mult = s === 10 ? 1.122 : (s === 14 ? 1.335 : 1.0);
+                        tone(t, seed.root * mult, 0.28, { type: 'sine', gain: 0.52 });
+                    }
                 }
             }
         };
 
-        function playDemoBeat(n) {
-            const ctx = getCtx();
-            if (beatPlaying === n) { stopBeat(); return; }
-            stopBeat();
+        function mutateSeed(n) {
+            const next = buildProceduralSeed(n);
+            for (const key of ['bpm', 'root', 'rhodesChords', 'chords']) {
+                if (key in beatSeed) next[key] = beatSeed[key];
+            }
+            beatSeed = next;
+        }
 
+        function mutateCurrentBeat() {
+            if (!beatPlaying) {
+                void playDemoBeat(1);
+                return;
+            }
+            pendingMutation = true;
+            showToast('Variación programada para el siguiente compás.', 'shuffle');
+        }
+
+        // seed opcional: entero de 32 bits para repetir una composición.
+        async function playDemoBeat(n, seed) {
             const cfg = BEATS[n];
             if (!cfg) return;
-
+            if (beatPlaying === n) { stopBeat(); return; }
+            stopBeat();
+            const request = beatRequest;
+            const ctx = getCtx();
+            try {
+                if (ctx.state === 'suspended' || ctx.state === 'interrupted') await ctx.resume();
+                if (request !== beatRequest) return;
+                if (ctx.state !== 'running') throw new Error('AudioContext no disponible');
+            } catch (err) {
+                if (request === beatRequest) console.error('No se pudo iniciar el audio:', err);
+                return;
+            }
+            beatInitialSeed = (seed ?? Math.floor(Math.random() * 4294967296)) >>> 0;
+            beatRandomState = beatInitialSeed;
+            noiseBuf = null;
+            beatSeed = buildProceduralSeed(n);
+            getNoise(ctx);
             beatBus = ctx.createGain();
-            beatBus.gain.value = 0.9;
-            beatBus.connect(ctx.destination);
+            beatBus.gain.value = 0.55;
+            const compressor = ctx.createDynamicsCompressor();
+            compressor.threshold.value = -12;
+            compressor.knee.value = 15;
+            compressor.ratio.value = 8;
+            compressor.attack.value = 0.003;
+            compressor.release.value = 0.15;
+            const master = ctx.createGain();
+            master.gain.value = 0.8;
+            beatBus.connect(compressor);
+            compressor.connect(master);
+            master.connect(ctx.destination);
+            const nodes = [beatBus, compressor, master];
             if (cfg.delay) {
                 const dl = ctx.createDelay(1.0);
                 dl.delayTime.value = 0.375;
                 const fb = ctx.createGain();
-                fb.gain.value = 0.4;
+                fb.gain.value = 0.42;
+                const wet = ctx.createGain();
+                wet.gain.value = 0.35;
                 beatBus.connect(dl);
                 dl.connect(fb);
                 fb.connect(dl);
-                dl.connect(ctx.destination);
+                dl.connect(wet);
+                wet.connect(compressor);
+                nodes.push(dl, fb, wet);
             }
-
+            beatGraph = { ctx, master, nodes };
             beatPlaying = n;
             beatStep = 0;
+            beatBar = 0;
             beatNextTime = ctx.currentTime + 0.08;
-            beatTimer = setInterval(() => {
+            function schedule() {
+                if (request !== beatRequest || ctx.state !== 'running') return;
+                // Evita ráfagas de notas atrasadas tras una pausa del navegador.
+                if (beatNextTime < ctx.currentTime) beatNextTime = ctx.currentTime + 0.03;
                 while (beatNextTime < ctx.currentTime + 0.25) {
-                    cfg.play(beatStep, beatNextTime);
-                    beatNextTime += cfg.stepDur;
-                    beatStep = (beatStep + 1) % cfg.steps;
+                    if (beatStep === 0 && (pendingMutation || (beatBar > 0 && beatBar % 8 === 0))) {
+                        mutateSeed(n);
+                        pendingMutation = false;
+                    }
+                    cfg.play(beatStep, beatBar, beatNextTime, beatSeed);
+                    beatNextTime += cfg.getStepDur(beatSeed);
+                    if (++beatStep >= cfg.steps) { beatStep = 0; beatBar++; }
                 }
-            }, 50);
+            }
+            beatTimer = setInterval(schedule, 50);
+            schedule();
             updateBeatButtons();
         }
 
         function stopBeat() {
+            beatRequest++;
             clearInterval(beatTimer);
             beatTimer = null;
-            if (beatBus) {
-                const bus = beatBus;
-                try { bus.gain.setTargetAtTime(0, getCtx().currentTime, 0.05); } catch (e) { /* noop */ }
-                setTimeout(() => { try { bus.disconnect(); } catch (e) { /* noop */ } }, 600);
-                beatBus = null;
+            const graph = beatGraph;
+            beatGraph = null;
+            if (graph) {
+                const now = graph.ctx.currentTime;
+                graph.master.gain.cancelScheduledValues(now);
+                graph.master.gain.setTargetAtTime(0, now, 0.025);
+                setTimeout(() => {
+                    for (const node of graph.nodes) {
+                        try { node.disconnect(); } catch (err) { console.warn(err); }
+                    }
+                }, 250);
             }
+            beatBus = null;
             beatPlaying = null;
+            beatSeed = null;
+            pendingMutation = false;
             updateBeatButtons();
         }
 
         function updateBeatButtons() {
+            [1, 2, 3].forEach(n => {
+                const btn = $('btn-beat-' + n);
+                if (!btn) return;
+                btn.innerHTML = beatPlaying === n
+                    ? `<i data-lucide="square" class="w-4 h-4 pointer-events-none"></i> Detener Beat ${n}`
+                    : `<i data-lucide="play" class="w-4 h-4 pointer-events-none"></i> Reproducir Beat ${n}`;
+            });
+            icons();
+        }{
             [1, 2, 3].forEach(n => {
                 const btn = $('btn-beat-' + n);
                 if (!btn) return;
